@@ -3,6 +3,18 @@
 Every entry here is a unit a downstream project will 3-way-merge via `/update-goodbehavior` — write entries so an
 adopter skimming before an update knows what's coming and why.
 
+## 2026-11-28 — optional cross-model plan review with Antigravity
+
+- New optional skill `/plan-review-goodbehavior`. Claude gathers requirements and writes
+  `docs/plans/<ticket>-<slug>/plan.md` grounded in the project's rules. Its `review-plan.sh` asks Antigravity
+  (`agy -p`, headless, no edit permission, simple read-only commands only) for a structured review: a verdict
+  (`solid` / `needs_changes`) and findings with stable ids. Claude accepts or rejects each finding with reasons in
+  `response-N.md`, and the loop repeats until the verdict is `solid`. A repeated rejected finding, a product
+  decision, or 4 rounds without `solid` goes to the developer.
+- `/adopt-goodbehavior` offers it as an opt-in (off by default; it checks whether `agy` is installed). Existing
+  installs don't get it from `/update-goodbehavior`, which only updates tracked files: re-run adopt with the skill
+  added, or add `plan-review-goodbehavior` to an install plan by hand. Needs `agy` and `jq`.
+
 ## 2026-10-19 — devops: the project's stack, not ours; the guard judges unknown tools by shape
 
 - The devops profile and its guides no longer push tools: a new section, "The project's stack, not ours", says every

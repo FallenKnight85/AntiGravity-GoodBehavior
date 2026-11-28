@@ -24,6 +24,7 @@ its files.
 | `templates/profiles/` | The **profile** layer: what "the real thing / verify / evidence" mean per project type. Index + five core bodies, loaded on demand; only the resolved one installs into a project. `devops/` adds guides: a cross-cloud baseline (every rule with its live probe), then per-platform guides. | guidance |
 | `/audit-goodbehavior` | Reference-cross-checked, grouped, gated gap register. | skill |
 | `/roadmap-goodbehavior` | Rolls gaps into a phased, gated plan + backlog. | skill |
+| `/plan-review-goodbehavior` | *Optional.* Cross-model plan review: Claude writes a plan grounded in the project's rules, Antigravity (`agy` CLI) reviews it read-only, Claude revises on the merits until the reviewer calls it solid; impasses go to the developer. Installed only when chosen during adopt. | skill |
 | `/gate-build-goodbehavior` | Executes one phase: build → verify live → record learnings → gate. | skill |
 | `/verify-goodbehavior` | Exercises the real thing the way its consumer would (per the profile) + captures evidence. Self-contained. | skill |
 | `/uatplan-goodbehavior` | Builds/maintains a living manual UAT plan — feature map + how to test each + pass/fail checklist. Feeds verify. | skill |

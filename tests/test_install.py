@@ -124,6 +124,22 @@ def main():
         check("guard.py installed as-is (no .md added)",
               os.path.isfile(g) and sha256(g) == sha256(os.path.join(ROOT, "templates/profiles/devops/guard.py")))
 
+    # optional skill with helper files: every file in the skill dir lands, byte-identical and tracked
+    with tempfile.TemporaryDirectory() as target:
+        plan_path = os.path.join(target, "plan.json")
+        with open(plan_path, "w") as f:
+            json.dump({"source": ROOT, "target": target, "skills": ["plan-review-goodbehavior"],
+                       "profiles": [], "hook": False, "templates": {}}, f)
+        run_install(plan_path)
+        rels = [f".claude/skills/plan-review-goodbehavior/{n}"
+                for n in ("SKILL.md", "review-plan.sh", "review-schema.json")]
+        check("plan-review: skill + helper files copied byte-identical",
+              all(os.path.isfile(os.path.join(target, r))
+                  and sha256(os.path.join(target, r)) == sha256(os.path.join(ROOT, r)) for r in rels))
+        with open(os.path.join(target, ".claude/goodbehavior/manifest.json")) as f:
+            tracked = json.load(f)["files"]
+        check("plan-review: manifest tracks every helper file", all(r in tracked for r in rels))
+
     print(f"test_install: {'FAILED: ' + '; '.join(failures) if failures else 'all passed'}")
     return 1 if failures else 0
 

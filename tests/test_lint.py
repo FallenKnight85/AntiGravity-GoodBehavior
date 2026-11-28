@@ -110,8 +110,16 @@ def main():
         m = re.search(r"^name: (.+)$", read(f".claude/skills/{d}/SKILL.md"), re.M)
         check(f"skill {d}: frontmatter name matches dir", bool(m) and m.group(1).strip() == d)
 
+    # shell helpers shipped inside skills parse
+    for d in sorted(os.listdir(skills_dir)):
+        for fn in sorted(os.listdir(os.path.join(skills_dir, d))):
+            if fn.endswith(".sh"):
+                r = subprocess.run(["bash", "-n", os.path.join(skills_dir, d, fn)], capture_output=True, text=True)
+                check(f"skill {d}/{fn}: bash -n parses", r.returncode == 0, r.stderr.strip())
+
     # JSON artifacts parse
-    for rel in (".claude/settings.json", "templates/manifest.json"):
+    for rel in (".claude/settings.json", "templates/manifest.json",
+                ".claude/skills/plan-review-goodbehavior/review-schema.json"):
         try:
             json.loads(re.sub(r"^\s*//.*$", "", read(rel), flags=re.M))
             check(f"{rel} parses as JSON", True)

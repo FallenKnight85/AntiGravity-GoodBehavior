@@ -97,6 +97,10 @@ real decisions; recommend a default for each, and make clear nothing is written 
 - **Planning** — create `docs/plans/ROADMAP.md` + `PRODUCTION-BACKLOG.md`, or **map onto** an existing roadmap / handoff
   "next steps" / issue tracker.
 - **Memory** — project memory dir vs `docs/learnings/`; integrate an existing learnings/notes doc if present.
+- **Cross-model plan review (optional)** — install `plan-review-goodbehavior`, where Antigravity (the `agy` CLI)
+  reviews each plan read-only until it calls the plan solid, and impasses go to the developer. Check
+  `command -v agy` on this machine and say what you found; recommend it only when `agy` is present or the user uses
+  Antigravity. Off by default.
 
 Install location is **not** a question: everything goes into the **target's** own `.claude/` as a copy, by design (a
 project adapts its copy to its stack without touching other projects or your global config; `/update-goodbehavior`
@@ -120,6 +124,7 @@ manifest); you do only the **judgment steps** the script can't.
    ```sh
    python3 <source>/scripts/install.py --plan <plan.json>     # add --dry-run first if unsure
    ```
+   Add `"plan-review-goodbehavior"` to `skills` only if the user opted into cross-model plan review in Phase 3.
    The script guarantees: never clobbers (existing files skipped + reported), settings.json merged never overwritten,
    hook made executable, manifest written at `<target>/.claude/goodbehavior/manifest.json` with sourceCommit + a sha256
    per file as installed (warns if the source has no commits — update can't 3-way-merge until it does). Re-runs are
