@@ -89,8 +89,10 @@ def worse(a, b):
 # Paths. Protected: writing them changes the guard or what an allowed command does (ask). Secret: reading them
 # shows a credential (deny).
 # --------------------------------------------------------------------------------------------------------------
-PROTECTED_PARTS = (  # .claude/ only where a write can switch the guard off or change what runs; memory stays writable
-    "/.claude/settings", "/.claude/hooks/", "/.claude/goodbehavior/", "/.claude/plugins/", "/.mcp.json", "/.claude.json", "/.git/config", "/.git/hooks/", "/.git/info/",
+PROTECTED_PARTS = (  # .claude/ and .agents/ only where a write can switch the guard off or change what runs; memory stays writable
+    "/.claude/settings", "/.claude/hooks/", "/.claude/goodbehavior/", "/.claude/plugins/",
+    "/.agents/hooks.json", "/.agents/skills.json", "/.agents/plugins/",
+    "/.mcp.json", "/.claude.json", "/.git/config", "/.git/hooks/", "/.git/info/",
     "/.ssh/", "/.aws/", "/.azure/", "/.config/gcloud/", "/.config/doctl/", "/.kube/", "/.docker/",
     "/.terraform.d/", "/.terraformrc", "/.config/git/", "/.config/gh/", "site-packages/", "dist-packages/",
     "/Library/LaunchAgents/", "/Library/LaunchDaemons/", "/etc/", "/.terraform/",
@@ -116,7 +118,9 @@ SECRET_PATTERNS = re.compile(r"^(\.env(\.(?!example$|sample$|template$|dist$)[^/
 
 
 def project_dir(payload):
-    return os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or os.getcwd()
+    ws = payload.get("workspacePaths")
+    first_ws = ws[0] if isinstance(ws, list) and ws else None
+    return os.environ.get("CLAUDE_PROJECT_DIR") or first_ws or payload.get("cwd") or os.getcwd()
 
 
 def resolve(path, cwd):
@@ -164,10 +168,10 @@ def is_protected(path, cwd):
             folder = os.path.dirname(prefix.rstrip("/") + "/x")
             if resolve(folder, cwd) is None:
                 return True
-            return is_protected(folder, cwd) or os.path.basename(folder) == ".claude"
+            return is_protected(folder, cwd) or os.path.basename(folder) in (".claude", ".agents")
         return True
     for c in (real, os.path.abspath(os.path.join(cwd, os.path.expanduser(path)))):
-        if any(m in c + "/" for m in PROTECTED_PARTS) or c.endswith("/.claude"):
+        if any(m in c + "/" for m in PROTECTED_PARTS) or c.endswith(("/.claude", "/.agents")):
             return True
         if "/.claude/projects/" in c and c.endswith(".jsonl"):
             return True  # session transcripts hold the user's answers, which grant consent
@@ -2946,16 +2950,66 @@ def decide(payload):
     return decision, "GoodBehavior guard: " + reason
 
 
+def normalize_antigravity_payload(payload):
+    if "toolCall" not in payload:
+        return payload
+    tc = payload.get("toolCall") or {}
+    raw_name = (tc.get("name") or "").lower()
+    raw_args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+    ws = payload.get("workspacePaths")
+    first_ws = ws[0] if isinstance(ws, list) and ws else ""
+
+    if raw_name == "run_command":
+        tool_name = "Bash"
+        tool_input = {"command": raw_args.get("CommandLine") or raw_args.get("command") or ""}
+    elif raw_name in ("edit_file", "replace_file_content", "multi_replace_file_content"):
+        tool_name = "Edit"
+        tool_input = {"file_path": raw_args.get("Path") or raw_args.get("TargetFile") or raw_args.get("file_path") or ""}
+    elif raw_name in ("write_file", "write_to_file"):
+        tool_name = "Write"
+        tool_input = {"file_path": raw_args.get("Path") or raw_args.get("TargetFile") or raw_args.get("file_path") or ""}
+    elif raw_name in ("read_file", "view_file"):
+        tool_name = "Read"
+        tool_input = {"file_path": raw_args.get("Path") or raw_args.get("AbsolutePath") or raw_args.get("file_path") or ""}
+    elif raw_name == "grep_search":
+        tool_name = "Grep"
+        tool_input = {"path": raw_args.get("SearchPath") or raw_args.get("Path") or raw_args.get("path") or ""}
+    elif raw_name == "find_by_name":
+        tool_name = "Glob"
+        tool_input = {"path": raw_args.get("SearchDirectory") or raw_args.get("Path") or ""}
+    else:
+        tool_name = tc.get("name") or ""
+        tool_input = raw_args
+
+    out = dict(payload)
+    out["tool_name"] = tool_name
+    out["tool_input"] = tool_input
+    out["cwd"] = payload.get("cwd") or first_ws
+    out["transcript_path"] = payload.get("transcript_path") or payload.get("transcriptPath") or ""
+    return out
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
     except Exception:  # noqa: BLE001
         payload = None
-    result = ("deny", "GoodBehavior guard: the tool payload could not be read.") if not isinstance(payload, dict) \
-        else decide(payload)
+    agy = isinstance(payload, dict) and ("toolCall" in payload or "hookEventName" in payload)
+    if not isinstance(payload, dict):
+        result = ("deny", "GoodBehavior guard: the tool payload could not be read.")
+    else:
+        norm = normalize_antigravity_payload(payload) if agy else payload
+        result = decide(norm)
     if result:
-        json.dump({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": result[0],
-                                          "permissionDecisionReason": result[1]}}, sys.stdout)
+        if agy:
+            json.dump({"decision": result[0], "reason": result[1]}, sys.stdout)
+            sys.stdout.write("\n")
+        else:
+            json.dump({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": result[0],
+                                              "permissionDecisionReason": result[1]}}, sys.stdout)
+    elif agy:
+        json.dump({"decision": "allow"}, sys.stdout)
+        sys.stdout.write("\n")
     sys.exit(0)
 
 

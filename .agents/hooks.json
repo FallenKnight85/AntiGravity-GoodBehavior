@@ -1,0 +1,10 @@
+{
+  "goodbehavior-done-gate": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ../.claude/hooks/done-gate.py"
+      }
+    ]
+  }
+}

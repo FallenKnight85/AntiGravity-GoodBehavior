@@ -4,6 +4,7 @@
   "sourceCommit": "0000000000000000000000000000000000000000",
   "installedAt": "2026-01-01T00:00:00Z",
   "updatedAt": null,
+  "harnesses": ["claude", "antigravity"],
   "files": {
     ".claude/skills/audit-goodbehavior/SKILL.md":      { "from": ".claude/skills/audit-goodbehavior/SKILL.md",      "sha256": "" },
     ".claude/skills/roadmap-goodbehavior/SKILL.md":    { "from": ".claude/skills/roadmap-goodbehavior/SKILL.md",    "sha256": "" },

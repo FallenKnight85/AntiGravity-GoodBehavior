@@ -37,6 +37,12 @@ def main():
         # a pre-existing settings.json with the user's own hook that must survive the merge
         with open(os.path.join(target, ".claude", "settings.json"), "w") as f:
             json.dump({"hooks": {"PostToolUse": [{"hooks": [{"type": "command", "command": "echo mine"}]}]}}, f)
+        # pre-existing .agents/skills.json and .agents/hooks.json with user's own entries that must survive merge
+        os.makedirs(os.path.join(target, ".agents"))
+        with open(os.path.join(target, ".agents", "skills.json"), "w") as f:
+            json.dump({"entries": [{"path": "tools/custom-skills"}]}, f)
+        with open(os.path.join(target, ".agents", "hooks.json"), "w") as f:
+            json.dump({"user-lint": {"Stop": [{"type": "command", "command": "echo lint"}]}}, f)
 
         plan = {"source": ROOT, "target": target,
                 "skills": ["verify-goodbehavior", "learn-goodbehavior", "update-goodbehavior"],
@@ -97,6 +103,23 @@ def main():
         check("re-run adds no PreToolUse wiring", not [e for e in pre2 for h in e.get("hooks", [])
                                                        if "done-gate" in h.get("command", "")])
 
+        # Antigravity wiring checks
+        with open(os.path.join(target, ".agents", "skills.json")) as f:
+            agy_skills = json.load(f)
+        skill_paths = [e.get("path") for e in agy_skills.get("entries", [])]
+        check("antigravity skills.json preserves user entries and wires .claude/skills once",
+              "tools/custom-skills" in skill_paths and skill_paths.count(".claude/skills") == 1)
+
+        with open(os.path.join(target, ".agents", "hooks.json")) as f:
+            agy_hooks = json.load(f)
+        check("antigravity hooks.json preserves user hooks", "user-lint" in agy_hooks)
+        gb_hook = agy_hooks.get("goodbehavior-done-gate", {})
+        check("antigravity Stop hook wired once as flat list (no PreToolUse without guard)",
+              len(gb_hook.get("Stop", [])) == 1
+              and gb_hook["Stop"][0].get("command") == "python3 ../.claude/hooks/done-gate.py"
+              and "PreToolUse" not in gb_hook)
+        check("manifest records default harnesses", manifest.get("harnesses") == ["claude", "antigravity"])
+
     # profile guides: a nested <profile>/<guide> entry lands under profiles/, tracked with its source path
     with tempfile.TemporaryDirectory() as target:
         plan_path = os.path.join(target, "plan.json")
@@ -123,6 +146,32 @@ def main():
         check("devops: PreToolUse guard wired exactly once, on every tool", len(wired) == 1 and wired[0].get("matcher") == "*")
         check("guard.py installed as-is (no .md added)",
               os.path.isfile(g) and sha256(g) == sha256(os.path.join(ROOT, "templates/profiles/devops/guard.py")))
+        with open(os.path.join(target, ".agents", "hooks.json")) as f:
+            agy_gb = json.load(f).get("goodbehavior-done-gate", {})
+        check("devops: antigravity PreToolUse guard wired once on *",
+              len(agy_gb.get("PreToolUse", [])) == 1 and agy_gb["PreToolUse"][0].get("matcher") == "*")
+
+    # harness selection: antigravity-only vs claude-only
+    with tempfile.TemporaryDirectory() as target:
+        plan_path = os.path.join(target, "plan.json")
+        with open(plan_path, "w") as f:
+            json.dump({"source": ROOT, "target": target, "skills": ["verify-goodbehavior"],
+                       "profiles": [], "hook": True, "harnesses": ["antigravity"], "templates": {}}, f)
+        run_install(plan_path)
+        check("antigravity-only: wires .agents/ without creating .claude/settings.json",
+              os.path.isfile(os.path.join(target, ".agents", "skills.json"))
+              and os.path.isfile(os.path.join(target, ".agents", "hooks.json"))
+              and not os.path.exists(os.path.join(target, ".claude", "settings.json")))
+
+    with tempfile.TemporaryDirectory() as target:
+        plan_path = os.path.join(target, "plan.json")
+        with open(plan_path, "w") as f:
+            json.dump({"source": ROOT, "target": target, "skills": ["verify-goodbehavior"],
+                       "profiles": [], "hook": True, "harnesses": ["claude"], "templates": {}}, f)
+        run_install(plan_path)
+        check("claude-only: wires .claude/settings.json without creating .agents/",
+              os.path.isfile(os.path.join(target, ".claude", "settings.json"))
+              and not os.path.exists(os.path.join(target, ".agents")))
 
     # optional skill with helper files: every file in the skill dir lands, byte-identical and tracked
     with tempfile.TemporaryDirectory() as target:

@@ -15,8 +15,9 @@ crosses the line and what never does:
 | Lands in your project (yours now) | Stays in GoodBehavior (never copied) |
 |---|---|
 | `.claude/skills/*-goodbehavior/` — the working skills (adopt itself stays behind: it's a run-once installer) | This `TUTORIAL.md`, the `README.md`, `scripts/`, `tests/` |
-| `.claude/hooks/done-gate.py` + its `settings.json` wiring | GoodBehavior's own `TODO.md` (its dev backlog) |
-| The **principles** merged into *your* `CLAUDE.md` (or linked from your existing doc) | GoodBehavior's self-dev `docs/` (gitignored anyway) |
+| `.agents/skills.json` + `.agents/hooks.json` — Antigravity wiring pointing to `.claude/` (shared layout, zero duplication) | GoodBehavior's own `TODO.md` (its dev backlog) |
+| `.claude/hooks/done-gate.py` + its `.claude/settings.json` / `.agents/hooks.json` wiring | GoodBehavior's self-dev `docs/` (gitignored anyway) |
+| The **principles** merged into *your* `CLAUDE.md` (plus an `AGENTS.md` bridge for Antigravity, or linked from your existing doc) | The GoodBehavior git history / source repo |
 | Plan/memory **scaffolding** from `templates/` — which become *your* `ROADMAP.md`, `MEMORY.md`, etc. | The GoodBehavior git history / source repo |
 | A `manifest.json` recording where the copy came from (so updates can 3-way-merge) | |
 
@@ -29,17 +30,19 @@ The method's meta-docs (this tutorial included) are never dragged along. Adopt *
 
 ## One-time setup: get the bundle
 
-Clone GoodBehavior and open a **Claude Code session inside it** so the skills load:
+Clone GoodBehavior and open a **Claude Code or Antigravity (`agy`) session inside it** so the skills load:
 
 ```bash
 git clone <this-repo-url> GoodBehavior
 cd GoodBehavior
-claude            # open a session here; /adopt-goodbehavior is now available
+agy               # or `claude` — open a session here; /adopt-goodbehavior and /update-goodbehavior are now available
 ```
 
-You drive `/adopt-goodbehavior` from *this* session and point it at your project. Every other command
-(`/audit-`, `/roadmap-`, `/gate-build-`, …) you run later from a session opened **in your project**, because adopt
-installs copies of the skills there.
+You drive `/adopt-goodbehavior` from *this* session and point it at your project. (If a project already has
+GoodBehavior installed via Claude and you want to upgrade it to support Antigravity, run
+`/update-goodbehavior /path/to/your-project` from this session.) Every other command (`/audit-`, `/roadmap-`,
+`/gate-build-`, …) you run later from a session opened **in your project**, because adopt installs copies of the
+skills there.
 
 ---
 
@@ -163,16 +166,25 @@ backstop, not a lie detector. *You* are the real done-gate.
 
 ---
 
-## Step 5 — Stay current with the method
+## Step 5 — Stay current with the method (or add Antigravity to an existing Claude install)
 
 ```
 /update-goodbehavior
 ```
 
+Or, from an Antigravity (`agy`) session opened in the GoodBehavior repo targeting a project that already installed
+GoodBehavior via Claude:
+
+```
+/update-goodbehavior /path/to/your-project
+```
+
 Because your install is a **copy** (so you could adapt it), it won't auto-drift as GoodBehavior improves. `update` reads
 your manifest, fetches the source, and for each tracked file does a **git 3-way merge** — untouched files fast-forward,
-files you adapted get merged, genuine conflicts get markers for you to resolve. Your local adaptations survive; upstream
-improvements flow in. Human-in-the-loop on conflicts.
+files you adapted get merged, genuine conflicts get markers for you to resolve. When upgrading from a Claude-only
+install, it also wires `.agents/skills.json` and `.agents/hooks.json` (and offers to add an `AGENTS.md` bridge to
+`CLAUDE.md`) without clobbering existing hooks. Your local adaptations survive; upstream improvements flow in.
+Human-in-the-loop on conflicts.
 
 ---
 

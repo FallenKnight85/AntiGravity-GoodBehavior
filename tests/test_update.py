@@ -143,6 +143,79 @@ def main():
         check("install keeps manifest updatedAt", r4.returncode == 0 and bool(after.get("updatedAt")),
               f"rc={r4.returncode} updatedAt={after.get('updatedAt')} r3={r3.stdout[:120]} err={r4.stderr[:200]}")
 
+    # Claude-only -> Antigravity migration path via update.py --target ... --source ...
+    with tempfile.TemporaryDirectory() as tmp:
+        old_source = os.path.join(tmp, "claude-goodbehavior")
+        agy_source = os.path.join(tmp, "antigravity-goodbehavior")
+        target = os.path.join(tmp, "claude-target")
+        os.makedirs(old_source)
+        os.makedirs(agy_source)
+        os.makedirs(target)
+
+        # Commit 1 in shared git history (old Claude-only GoodBehavior)
+        git(old_source, "init", "-q")
+        write(old_source, ".claude/skills/verify-goodbehavior/SKILL.md", "verify v1\nline2\n")
+        write(old_source, ".claude/hooks/done-gate.py", "#!/usr/bin/env python3\n# v1\n")
+        git(old_source, "add", "-A")
+        git(old_source, "commit", "-qm", "claude v1")
+
+        plan_path = os.path.join(tmp, "claude-plan.json")
+        with open(plan_path, "w") as f:
+            json.dump({"source": old_source, "target": target, "skills": ["verify-goodbehavior"],
+                       "profiles": [], "hook": True, "harnesses": ["claude"], "templates": {}}, f)
+        r_old = subprocess.run([sys.executable, INSTALL, "--plan", plan_path], capture_output=True, text=True)
+        check("migration: old Claude-only install succeeded", r_old.returncode == 0, r_old.stderr)
+        write(target, "CLAUDE.md", "# Project principles\n")
+        # Simulate old Claude manifest (no harnesses field) and a local adaptation in verify-goodbehavior
+        mpath = os.path.join(target, ".claude/goodbehavior/manifest.json")
+        with open(mpath) as f:
+            m_old = json.load(f)
+        m_old.pop("harnesses", None)
+        with open(mpath, "w") as f:
+            json.dump(m_old, f)
+        write(target, ".claude/skills/verify-goodbehavior/SKILL.md", "verify v1\nline2\nlocal-note\n")
+        with open(os.path.join(target, ".claude/settings.json")) as f:
+            settings_before = f.read()
+
+        # Clone old_source to agy_source and add Antigravity support commit
+        subprocess.run(["git", "clone", "-q", old_source, agy_source], check=True)
+        write(agy_source, ".agents/skills.json", '{\n  "entries": [{"path": ".claude/skills"}]\n}\n')
+        write(agy_source, ".agents/hooks.json", '{"goodbehavior-done-gate": {"Stop": []}}\n')
+        write(agy_source, ".claude/hooks/done-gate.py", "#!/usr/bin/env python3\n# v2 agy\n")
+        write(agy_source, ".claude/skills/verify-goodbehavior/SKILL.md", "verify v2\nline2\n")
+        git(agy_source, "add", "-A")
+        git(agy_source, "commit", "-qm", "antigravity v2")
+
+        r_up = subprocess.run([sys.executable, UPDATE, "--target", target, "--source", agy_source],
+                              capture_output=True, text=True)
+        check("migration: update exits 0", r_up.returncode == 0, r_up.stderr or r_up.stdout)
+        rep = json.loads(r_up.stdout)
+        check("migration: local skill adaptation merged", ".claude/skills/verify-goodbehavior/SKILL.md" in rep["merged"])
+        with open(os.path.join(target, ".claude/skills/verify-goodbehavior/SKILL.md")) as f:
+            merged_skill = f.read()
+        check("migration: merged skill kept upstream + local", "verify v2" in merged_skill and "local-note" in merged_skill)
+        check("migration: untouched hook fast-forwarded", ".claude/hooks/done-gate.py" in rep["updated"])
+        check("migration: created .agents/skills.json + .agents/hooks.json",
+              os.path.isfile(os.path.join(target, ".agents/skills.json"))
+              and os.path.isfile(os.path.join(target, ".agents/hooks.json")))
+        check("migration: reports missing AGENTS.md bridge",
+              rep.get("antigravity", {}).get("agents_md") == "missing")
+        with open(os.path.join(target, ".claude/settings.json")) as f:
+            check("migration: .claude/settings.json left untouched", f.read() == settings_before)
+        with open(mpath) as f:
+            m_new = json.load(f)
+        check("migration: manifest source updated and antigravity added to harnesses",
+              m_new["source"] == os.path.abspath(agy_source) and "antigravity" in m_new.get("harnesses", []))
+
+        # Re-run is idempotent and does not duplicate entries
+        r_up2 = subprocess.run([sys.executable, UPDATE, "--target", target], capture_output=True, text=True)
+        rep2 = json.loads(r_up2.stdout)
+        check("migration: re-run is already up to date", r_up2.returncode == 0 and rep2["status"] == "already up to date")
+        with open(os.path.join(target, ".agents/hooks.json")) as f:
+            hooks_cfg = json.load(f)
+        check("migration: re-run did not duplicate Stop hook",
+              len(hooks_cfg["goodbehavior-done-gate"]["Stop"]) == 1)
+
     print(f"test_update: {'FAILED: ' + '; '.join(failures) if failures else 'all passed'}")
     return 1 if failures else 0
 

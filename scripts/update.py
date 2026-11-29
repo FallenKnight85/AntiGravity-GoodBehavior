@@ -8,22 +8,28 @@ markers for the human. The skill keeps the JUDGMENT (deciding about upstream add
 resolving conflicts with the user); this script does the merge mechanics identically every run.
 
 Usage:
-    python3 scripts/update.py --target /path/to/project [--source /override/path] [--dry-run]
+    python3 scripts/update.py --target /path/to/project [--source /override/path] [--antigravity | --no-antigravity] [--dry-run]
 
 Guarantees:
   - never touches settings.json (project-owned; may carry the user's own hooks)
+  - merges Antigravity wiring (.agents/skills.json, .agents/hooks.json) idempotently when supported, without clobbering user entries
   - a file whose sha256 matches the manifest (untouched since install) is fast-forwarded
   - an adapted file is 3-way merged; conflicts are written WITH markers and reported, and their
     manifest sha256 is left stale so a re-run after resolution treats them cleanly
   - files upstream REMOVED are kept locally and reported (deleting is the skill/user's call)
-  - manifest sourceCommit/updatedAt/sha256s refreshed for everything cleanly updated or merged
+  - manifest sourceCommit/updatedAt/sha256s (and source when --source is passed) refreshed for everything cleanly updated or merged
 Reports JSON on stdout:
   {"status": "...", "unchanged": [], "updated": [], "merged": [], "conflict": [],
    "restored": [], "removed_upstream": [], "warnings": []}
 Exit code: 0 clean (even if already up to date), 1 fatal, 2 completed WITH conflicts.
 """
-import argparse, hashlib, json, os, subprocess, sys, tempfile
+import argparse, glob, hashlib, json, os, subprocess, sys, tempfile
 from datetime import datetime, timezone
+
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+from install import wire_antigravity_hooks, wire_antigravity_skills  # noqa: E402
 
 
 def sha256_bytes(b):
@@ -53,10 +59,61 @@ def merge_file(ours, base, theirs):
         return r.stdout, r.returncode == 0
 
 
+def target_has_guard(target):
+    """True if the target has a profile guard (guard.py) or gate rules (### gate:) installed."""
+    profiles_dir = os.path.join(target, ".claude", "goodbehavior", "profiles")
+    if not os.path.isdir(profiles_dir):
+        return False
+    if glob.glob(os.path.join(profiles_dir, "**", "guard.py"), recursive=True):
+        return True
+    for p in glob.glob(os.path.join(profiles_dir, "*.md")):
+        try:
+            with open(p, encoding="utf-8") as f:
+                if "### gate:" in f.read():
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def wire_antigravity_upgrade(target, source, new_commit, manifest, args):
+    """Ensure Antigravity wiring (.agents/skills.json, .agents/hooks.json) when source supports it or --antigravity."""
+    want_agy = args.antigravity or (
+        not args.no_antigravity and git_show(source, new_commit, ".agents/skills.json") is not None
+    )
+    if not want_agy:
+        return None
+    agy_report = {"created": [], "skipped": [], "warnings": [], "agents_md": "not_applicable"}
+    has_skills = (os.path.isdir(os.path.join(target, ".claude", "skills"))
+                  or any(k.startswith(".claude/skills/") for k in manifest.get("files", {})))
+    if has_skills:
+        wire_antigravity_skills(target, args.dry_run, agy_report)
+    has_hook = (".claude/hooks/done-gate.py" in manifest.get("files", {})
+                or os.path.isfile(os.path.join(target, ".claude", "hooks", "done-gate.py")))
+    if has_hook:
+        wire_antigravity_hooks(target, args.dry_run, agy_report, guard=target_has_guard(target))
+
+    if os.path.isfile(os.path.join(target, "AGENTS.md")) or os.path.isfile(os.path.join(target, "GEMINI.md")):
+        agy_report["agents_md"] = "present"
+    elif os.path.isfile(os.path.join(target, "CLAUDE.md")):
+        agy_report["agents_md"] = "missing"
+
+    if not args.dry_run:
+        harnesses = list(manifest.get("harnesses") or (["claude"] if os.path.isdir(os.path.join(target, ".claude")) else []))
+        if "antigravity" not in harnesses:
+            harnesses.append("antigravity")
+        manifest["harnesses"] = harnesses
+    return agy_report
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--target", required=True)
     ap.add_argument("--source", help="override the manifest's source path")
+    ap.add_argument("--antigravity", action="store_true",
+                    help="ensure Antigravity wiring (.agents/skills.json, .agents/hooks.json) is installed")
+    ap.add_argument("--no-antigravity", action="store_true",
+                    help="skip automatic Antigravity wiring even when source supports it")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
@@ -68,6 +125,7 @@ def main():
     with open(manifest_path) as f:
         manifest = json.load(f)
 
+    source_overridden = bool(args.source)
     source = os.path.abspath(os.path.expanduser(args.source or manifest["source"]))
     if not os.path.isdir(os.path.join(source, ".git")):
         print(json.dumps({"status": f"source is not a git repo: {source}"}))
@@ -82,7 +140,27 @@ def main():
         print(json.dumps({"status": "could not resolve source HEAD"}))
         return 1
     if new_commit == base_commit:
-        print(json.dumps({"status": "already up to date", "commit": new_commit}))
+        old_source = manifest.get("source")
+        old_harnesses = list(manifest.get("harnesses") or [])
+        agy_report = wire_antigravity_upgrade(target, source, new_commit, manifest, args)
+        manifest_changed = (
+            (source_overridden and old_source != source)
+            or (agy_report is not None and manifest.get("harnesses") != old_harnesses)
+        )
+        if not args.dry_run and (manifest_changed or (agy_report and agy_report["created"])):
+            if source_overridden:
+                manifest["source"] = source
+            manifest["updatedAt"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            with open(manifest_path, "w") as f:
+                json.dump(manifest, f, indent=2)
+                f.write("\n")
+        if agy_report and agy_report["created"]:
+            print(json.dumps({"status": "already up to date (antigravity wired)", "commit": new_commit,
+                              "antigravity": agy_report}))
+        elif agy_report is not None:
+            print(json.dumps({"status": "already up to date", "commit": new_commit, "antigravity": agy_report}))
+        else:
+            print(json.dumps({"status": "already up to date", "commit": new_commit}))
         return 0
 
     report = {"status": f"{base_commit[:8]} -> {new_commit[:8]}", "unchanged": [], "updated": [],
@@ -100,6 +178,8 @@ def main():
                 os.makedirs(os.path.dirname(local_path), exist_ok=True)
                 with open(local_path, "wb") as f:
                     f.write(theirs)
+                if key == ".claude/hooks/done-gate.py":
+                    os.chmod(local_path, 0o755)
                 entry["sha256"] = sha256_bytes(theirs)
             report["restored"].append(key)
             continue
@@ -118,6 +198,8 @@ def main():
             if not args.dry_run:
                 with open(local_path, "wb") as f:
                     f.write(theirs)
+                if key == ".claude/hooks/done-gate.py":
+                    os.chmod(local_path, 0o755)
                 entry["sha256"] = sha256_bytes(theirs)
             report["updated"].append(key)
             continue
@@ -128,12 +210,20 @@ def main():
         if not args.dry_run:
             with open(local_path, "wb") as f:
                 f.write(merged)
+            if key == ".claude/hooks/done-gate.py":
+                os.chmod(local_path, 0o755)
             # the manifest records the upstream version at sourceCommit, never the local or merged content, so the
             # next update still sees the local edits and merges them instead of fast-forwarding over them
             entry["sha256"] = sha256_bytes(theirs)
         report["merged" if clean else "conflict"].append(key)
 
+    agy_report = wire_antigravity_upgrade(target, source, new_commit, manifest, args)
+    if agy_report is not None:
+        report["antigravity"] = agy_report
+
     if not args.dry_run:
+        if source_overridden:
+            manifest["source"] = source
         manifest["sourceCommit"] = new_commit
         manifest["updatedAt"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         with open(manifest_path, "w") as f:

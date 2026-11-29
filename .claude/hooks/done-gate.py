@@ -44,15 +44,18 @@ Wire as a Stop hook (and a PreToolUse hook for Bash) in .claude/settings.json. R
 """
 import glob, importlib.util, os, sys, json, re, shlex
 
-# Tools whose use means the turn did real build work (lowercased) — arms the gate.
-BUILD_TOOLS = {"edit", "write", "multiedit", "notebookedit", "applypatch", "bash"}
-
 # Tools that MUTATE files (for the behavioral check: what was the last change?).
-MUTATION_TOOLS = {"edit", "write", "multiedit", "notebookedit", "applypatch"}
+MUTATION_TOOLS = {
+    "edit", "write", "multiedit", "notebookedit", "applypatch",
+    "edit_file", "write_file", "replace_file_content", "multi_replace_file_content", "write_to_file",
+}
+
+# Tools whose use means the turn did real build work (lowercased) — arms the gate.
+BUILD_TOOLS = MUTATION_TOOLS | {"bash", "run_command"}
 
 # Tools whose use counts as OBSERVING real behavior (running/fetching/driving something).
 # Sub-agent results (task/agent) are relayed claims, not firsthand observation — excluded on purpose.
-OBSERVE_TOOLS = {"bash", "webfetch"}
+OBSERVE_TOOLS = {"bash", "webfetch", "run_command", "search_web", "read_url_content"}
 OBSERVE_NAME_HINTS = ("browser", "puppeteer", "playwright", "chrome")
 
 # File extensions where "run it" usually doesn't apply — prose/docs. Doc-only turns skip the
@@ -97,67 +100,139 @@ def format_questions(questions):
     return "".join(f"  {i}) {q}\n" for i, q in enumerate(questions, 1))
 
 
+def is_antigravity(data):
+    return any(k in data for k in ("hookEventName", "transcriptPath", "toolCall", "continuationActive", "workspacePaths"))
+
+
+def resolve_project_dir(data):
+    ws = data.get("workspacePaths")
+    first_ws = ws[0] if isinstance(ws, list) and ws else ""
+    return os.environ.get("CLAUDE_PROJECT_DIR") or first_ws or data.get("cwd") or ""
+
+
+def normalize_pretool(data):
+    """Map an Antigravity PreToolUse payload to Claude-style tool_name/tool_input for shared guard logic."""
+    if "toolCall" not in data:
+        return data
+    tc = data.get("toolCall") or {}
+    raw_name = (tc.get("name") or "").lower()
+    raw_args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+    ws = data.get("workspacePaths")
+    first_ws = ws[0] if isinstance(ws, list) and ws else ""
+
+    if raw_name == "run_command":
+        tool_name = "Bash"
+        tool_input = {"command": raw_args.get("CommandLine") or raw_args.get("command") or ""}
+    elif raw_name in ("edit_file", "replace_file_content", "multi_replace_file_content"):
+        tool_name = "Edit"
+        tool_input = {"file_path": raw_args.get("Path") or raw_args.get("TargetFile") or raw_args.get("file_path") or ""}
+    elif raw_name in ("write_file", "write_to_file"):
+        tool_name = "Write"
+        tool_input = {"file_path": raw_args.get("Path") or raw_args.get("TargetFile") or raw_args.get("file_path") or ""}
+    elif raw_name in ("read_file", "view_file"):
+        tool_name = "Read"
+        tool_input = {"file_path": raw_args.get("Path") or raw_args.get("AbsolutePath") or raw_args.get("file_path") or ""}
+    elif raw_name == "grep_search":
+        tool_name = "Grep"
+        tool_input = {"path": raw_args.get("SearchPath") or raw_args.get("Path") or raw_args.get("path") or ""}
+    elif raw_name == "find_by_name":
+        tool_name = "Glob"
+        tool_input = {"path": raw_args.get("SearchDirectory") or raw_args.get("Path") or ""}
+    else:
+        tool_name = tc.get("name") or ""
+        tool_input = raw_args
+
+    out = dict(data)
+    out["tool_name"] = tool_name
+    out["tool_input"] = tool_input
+    out["cwd"] = data.get("cwd") or first_ws
+    out["transcript_path"] = data.get("transcript_path") or data.get("transcriptPath") or ""
+    return out
+
+
+def stop_allow(agy):
+    if agy:
+        sys.stdout.write("{}\n")
+    sys.exit(0)
+
+
+def stop_block(agy, msg):
+    if agy:
+        json.dump({"decision": "continue", "reason": msg}, sys.stdout)
+        sys.stdout.write("\n")
+        sys.exit(0)
+    sys.stderr.write(msg)
+    sys.exit(2)  # blocks the stop; stderr is returned to the model
+
+
 def main():
     try:
         data = json.load(sys.stdin)
     except Exception:
         sys.exit(0)  # never break the session on a parse error
 
-    if data.get("hook_event_name") == "PreToolUse":
-        if not profile_guard(data):
-            guard(data)
+    agy = is_antigravity(data)
+    event = data.get("hook_event_name") or data.get("hookEventName") or ""
+
+    if event == "PreToolUse":
+        norm = normalize_pretool(data) if agy else data
+        if not profile_guard(norm, agy=agy):
+            if not guard(norm, agy=agy) and agy:
+                json.dump({"decision": "allow"}, sys.stdout)
+                sys.stdout.write("\n")
         sys.exit(0)
 
     # Don't re-fire on our own continuation (avoids an infinite stop loop).
-    if data.get("stop_hook_active"):
-        sys.exit(0)
+    if data.get("stop_hook_active") or data.get("continuationActive"):
+        stop_allow(agy)
 
-    path = data.get("transcript_path", "")
+    # Only gate normal completions in Antigravity (don't continue on errors, cancel, or limits).
+    if agy and data.get("terminationReason") and data.get("terminationReason") != "NO_TOOL_CALL":
+        stop_allow(agy)
+
+    path = data.get("transcript_path") or data.get("transcriptPath") or ""
     entries = load_entries(path)
 
     text = last_assistant_text(entries)
     if not text:
-        sys.exit(0)
+        stop_allow(agy)
     t = text.lower()
 
     tools = turn_tool_uses(entries)
-    gates = load_gates(os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or "")
+    gates = load_gates(resolve_project_dir(data))
     mode = turn_mode(tools, gates)
     gate = gates.get(mode, {})
     questions = gate.get("questions") or []
 
     # (3) Activity gate: a turn that didn't build anything can't have "finished" anything.
     if not any(name in BUILD_TOOLS for name, _ in tools):
-        sys.exit(0)
+        stop_allow(agy)
 
     # (1) Meta escape: discussing the gate/framework uses words like "done" incidentally.
     if META.search(t):
-        sys.exit(0)
+        stop_allow(agy)
 
     # (2) Assertive only: the claim must head a short clause, not lurk in a long sentence.
     if not assertive_claim(text, gate.get("claims") or []):
-        sys.exit(0)
+        stop_allow(agy)
 
     # (0a) An honest hedge always passes — never punish the downgrade.
     if HEDGE.search(t):
-        sys.exit(0)
+        stop_allow(agy)
 
     # (0b) Verification vocabulary passes only when the behavior backs it.
     if PROOF.search(t):
         if doc_only_mutations(tools) or observed_after_last_mutation(tools):
-            sys.exit(0)
-        sys.stderr.write(MSG_HOLLOW_PROOF + (f"Also answer ({mode}):\n" + format_questions(questions)
-                                             if questions else ""))
-        sys.exit(2)
+            stop_allow(agy)
+        stop_block(agy, MSG_HOLLOW_PROOF + (f"Also answer ({mode}):\n" + format_questions(questions)
+                                              if questions else ""))
 
     if questions:
         what = "a conclusion" if mode == "investigation" else "completion"
-        sys.stderr.write(f"GoodBehavior done-gate — you claimed {what}. Before ending, answer the project "
-                         f"profile's {mode} questions:\n" + format_questions(questions)
-                         + "Then show the evidence, soften the claim, or say what's left.\n")
-        sys.exit(2)
-    sys.stderr.write(MSG_NO_EVIDENCE)
-    sys.exit(2)  # blocks the stop; stderr is returned to the model
+        stop_block(agy, f"GoodBehavior done-gate — you claimed {what}. Before ending, answer the project "
+                        f"profile's {mode} questions:\n" + format_questions(questions)
+                        + "Then show the evidence, soften the claim, or say what's left.\n")
+    stop_block(agy, MSG_NO_EVIDENCE)
 
 
 def assertive_claim(text, extra=None):
@@ -220,8 +295,8 @@ def turn_mode(tools, gates):
     for name, tool_input in tools:
         if name in MUTATION_TOOLS:
             return "change"
-        cmd = tool_input.get("command", "") if isinstance(tool_input, dict) else ""
-        if name == "bash" and changes_things(cmd, gates):
+        cmd = (tool_input.get("command") or tool_input.get("CommandLine") or "") if isinstance(tool_input, dict) else ""
+        if name in ("bash", "run_command") and changes_things(cmd, gates):
             return "change"
     return "investigation"
 
@@ -469,19 +544,23 @@ BYPASS_NOTE = (" Permissions are bypassed in this session, so it can't be approv
                "can run it themselves or approve it in a normal permission mode.")
 
 
-def decide(out, decision, reason, mode=None):
+def decide(out, decision, reason, mode=None, agy=False):
     """Emit a PreToolUse decision. With permissions bypassed, Claude Code may skip an "ask" (observed for Edit), so
     an ask becomes a deny there."""
     if decision == "ask" and mode == "bypassPermissions":
         decision, reason = "deny", reason + BYPASS_NOTE
-    json.dump({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision,
-                                      "permissionDecisionReason": reason}}, out)
+    if agy:
+        json.dump({"decision": decision, "reason": reason}, out)
+        out.write("\n")
+    else:
+        json.dump({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision,
+                                          "permissionDecisionReason": reason}}, out)
 
 
-def profile_guard(data):
+def profile_guard(data, agy=False):
     """Hand the call to a profile's own guard (.claude/goodbehavior/profiles/**/guard.py) when one is installed.
     True when one handled it. Loading or running it must never fail open: any error denies."""
-    root = os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or ""
+    root = resolve_project_dir(data)
     found = sorted(glob.glob(os.path.join(root, ".claude", "goodbehavior", "profiles", "**", "guard.py"),
                              recursive=True)) if root else []
     if not found:
@@ -495,61 +574,71 @@ def profile_guard(data):
         result = ("deny", "GoodBehavior guard: the profile guard failed to load (%s: %s), so this could not "
                   "be checked." % (type(exc).__name__, exc))
     if result:
-        json.dump({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": result[0],
-                                          "permissionDecisionReason": result[1]}}, sys.stdout)
+        if agy:
+            json.dump({"decision": result[0], "reason": result[1]}, sys.stdout)
+            sys.stdout.write("\n")
+        else:
+            json.dump({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": result[0],
+                                              "permissionDecisionReason": result[1]}}, sys.stdout)
+    elif agy:
+        json.dump({"decision": "allow"}, sys.stdout)
+        sys.stdout.write("\n")
     return True
 
 
-def guard(data):
+def guard(data, agy=False):
     """PreToolUse. Deny anything that would print a secret into the conversation. Ask before any command that
     changes things, including changes hidden inside a make target, a script or inline code. Harmless runs."""
-    gates = load_gates(os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or "")
+    gates = load_gates(resolve_project_dir(data))
     if not gates:
-        return
+        return False
     tool = (data.get("tool_name") or "").lower()
     tool_input = data.get("tool_input") or {}
-    cwd = data.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    cwd = data.get("cwd") or resolve_project_dir(data) or os.getcwd()
     secrets = gates.get("secrets", {})
-    ask = lambda reason: decide(sys.stdout, "ask", reason, data.get("permission_mode"))  # noqa: E731
+    ask = lambda reason: decide(sys.stdout, "ask", reason, data.get("permission_mode"), agy=agy)  # noqa: E731
 
     if tool in ("edit", "write", "multiedit", "notebookedit"):
         path = str(tool_input.get("file_path") or tool_input.get("notebook_path") or "")
         if path and protected_file(path, gates):
             ask("GoodBehavior guard: this edits the guard's own hooks, settings or rules. "
-                   "Approve only if Claude has explained what it is changing and why.")
-        return
+                   "Approve only if the agent has explained what it is changing and why.")
+            return True
+        return False
     if tool in ("read", "grep", "notebookread"):
         path = str(tool_input.get("file_path") or tool_input.get("path") or tool_input.get("notebook_path") or "")
         if path and secret_file(path, gates):
             decide(sys.stdout, "deny", "GoodBehavior guard: this is a secret file. Reading it would put the secret "
                    "in the conversation. Change it without reading it (append or replace a line from the shell), "
-                   "or ask the user to look.")
-        return
+                   "or ask the user to look.", agy=agy)
+            return True
+        return False
     if tool != "bash":
-        return
+        return False
     cmd = str(tool_input.get("command") or "")
     if not cmd:
-        return
+        return False
 
     if reads_secret_file(cmd, gates) or any(m.search(cmd) for m in secrets.get("match", [])):
         decide(sys.stdout, "deny", "GoodBehavior guard: this would print a secret into the conversation. Use the "
-               "value without printing it, or ask the user to run it themselves.")
-        return
+               "value without printing it, or ask the user to run it themselves.", agy=agy)
+        return True
 
     if writes_protected_file(cmd, gates):
         ask("GoodBehavior guard: this changes the guard's own hooks, settings or rules. "
-               "Approve only if Claude has explained what it is changing and why.")
-        return
+               "Approve only if the agent has explained what it is changing and why.")
+        return True
 
     hits = [(w, l) for w, l, _ in expanded_lines(cmd, cwd) if changes_things(l, gates)]
     hidden = [(w, l) for w, l, _ in expanded_lines(cmd, cwd)[1:]
               if any(m.search(l) for m in secrets.get("match", [])) or reads_secret_file(l, gates)]
     if not hits and not hidden:
-        return  # assessed: nothing in it changes infrastructure or reveals a secret, so it runs
+        return False  # assessed: nothing in it changes infrastructure or reveals a secret, so it runs
     shown = "; ".join(f"{w}: {l[:90]}" for w, l in (hits + hidden)[:3])
     ask("GoodBehavior guard: this can change live systems or touch secrets, and that may not "
-           f"be undoable. Found: {shown}. Approve only if Claude has already explained, in plain words, why it "
+           f"be undoable. Found: {shown}. Approve only if the agent has already explained, in plain words, why it "
            "needs to run, what could break, and how to undo it.")
+    return True
 
 
 def is_observe_tool(name):
@@ -578,11 +667,23 @@ def doc_only_mutations(tools):
             continue
         p = ""
         if isinstance(tool_input, dict):
-            p = tool_input.get("file_path") or tool_input.get("path") or tool_input.get("notebook_path") or ""
+            p = (tool_input.get("file_path") or tool_input.get("path")
+                 or tool_input.get("notebook_path") or tool_input.get("Path")
+                 or tool_input.get("TargetFile") or "")
         paths.append(str(p).lower())
     if not paths:
         return False
     return all(p.endswith(DOC_EXTENSIONS) for p in paths)
+
+
+def _unquote_arg(val):
+    """Unquote Antigravity transcript tool_calls arg values (logged as JSON-encoded strings)."""
+    if isinstance(val, str) and len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+        try:
+            return json.loads(val)
+        except Exception:
+            return val
+    return val
 
 
 def entry_role(e):
@@ -592,6 +693,8 @@ def entry_role(e):
 
 def is_human_turn(e):
     """A real human message — not a tool_result (which the transcript also stores as role 'user')."""
+    if e.get("type") == "USER_INPUT" and isinstance(e.get("content"), str):
+        return bool(e["content"].strip())
     if entry_role(e) != "user":
         return False
     content = e.get("message", e).get("content", "")
@@ -611,6 +714,13 @@ def turn_tool_uses(entries):
             last_human = i
     out = []
     for e in entries[last_human + 1:]:
+        if e.get("type") == "PLANNER_RESPONSE" and isinstance(e.get("tool_calls"), list):
+            for tc in e["tool_calls"]:
+                if isinstance(tc, dict):
+                    raw_args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+                    args = {k: _unquote_arg(v) for k, v in raw_args.items()}
+                    out.append(((tc.get("name") or "").lower(), args))
+            continue
         if entry_role(e) != "assistant":
             continue
         content = e.get("message", e).get("content", "")
@@ -624,6 +734,10 @@ def turn_tool_uses(entries):
 def last_assistant_text(entries):
     last = ""
     for e in entries:
+        if e.get("type") == "PLANNER_RESPONSE" and isinstance(e.get("content"), str):
+            if e["content"].strip():
+                last = e["content"]
+            continue
         if entry_role(e) != "assistant":
             continue
         content = e.get("message", e).get("content", "")

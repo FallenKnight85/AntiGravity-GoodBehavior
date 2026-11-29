@@ -19,13 +19,14 @@ Plan format (written by the adopt skill after the user confirms):
                                              # guides go as "<profile>/<guide>", e.g. "devops/baseline"
   "hook": true,                              # install done-gate.py + wire Stop (and PreToolUse(*) for a
                                              # profile with a guard, e.g. devops)
+  "harnesses": ["claude", "antigravity"],    # optional; defaults to ["claude", "antigravity"]
   "templates": { "docs/plans/ROADMAP.md": "templates/ROADMAP.md", ... }   # target-rel -> source-rel
 }
 
 Guarantees:
   - never clobbers: an existing target file is skipped and reported (idempotent re-runs)
-  - installs only under <target>/ (skills/hook/goodbehavior under .claude/, plus planned templates)
-  - settings.json is merged, never overwritten; an existing Stop entry for done-gate is not duplicated
+  - installs only under <target>/ (skills/hook/goodbehavior under .claude/, plus .agents/ wiring and planned templates)
+  - settings.json and .agents/*.json are merged, never overwritten; existing done-gate entries are not duplicated
   - manifest at <target>/.claude/goodbehavior/manifest.json records source, sourceCommit and a
     sha256 per file AS INSTALLED (merged with any existing manifest)
 Reports JSON on stdout: {"created": [...], "skipped": [...], "warnings": [...]}.
@@ -35,6 +36,10 @@ from datetime import datetime, timezone
 
 HOOK_REL = ".claude/hooks/done-gate.py"
 HOOK_CMD = 'python3 "$CLAUDE_PROJECT_DIR/.claude/hooks/done-gate.py"'
+AGY_HOOK_CMD = "python3 ../.claude/hooks/done-gate.py"
+AGY_HOOK_KEY = "goodbehavior-done-gate"
+DEFAULT_HARNESSES = ["claude", "antigravity"]
+VALID_HARNESSES = {"claude", "antigravity"}
 
 
 def sha256(path):
@@ -131,6 +136,71 @@ def wire_settings(target, dry_run, report, guard=True):
     report["created"].append(f".claude/settings.json ({' + '.join(added)} hook wired)")
 
 
+def wire_antigravity_skills(target, dry_run, report):
+    """Merge .claude/skills into <target>/.agents/skills.json without clobbering existing entries."""
+    path = os.path.join(target, ".agents", "skills.json")
+    cfg = {}
+    if os.path.isfile(path):
+        try:
+            with open(path) as f:
+                cfg = json.load(f)
+        except Exception:
+            report["warnings"].append(f".agents/skills.json exists but is not valid JSON — left untouched: {path}")
+            return
+    entries = cfg.setdefault("entries", [])
+    if any(isinstance(e, dict) and e.get("path") == ".claude/skills" for e in entries):
+        report["skipped"].append(".agents/skills.json (.claude/skills already wired)")
+        return
+    entries.append({"path": ".claude/skills"})
+    if not dry_run:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump(cfg, f, indent=2)
+            f.write("\n")
+    report["created"].append(".agents/skills.json (.claude/skills wired)")
+
+
+def wire_antigravity_hooks(target, dry_run, report, guard=True):
+    """Merge GoodBehavior Stop (and PreToolUse(*) when `guard`) hooks into <target>/.agents/hooks.json."""
+    path = os.path.join(target, ".agents", "hooks.json")
+    cfg = {}
+    if os.path.isfile(path):
+        try:
+            with open(path) as f:
+                cfg = json.load(f)
+        except Exception:
+            report["warnings"].append(f".agents/hooks.json exists but is not valid JSON — left untouched: {path}")
+            return
+    spec = cfg.setdefault(AGY_HOOK_KEY, {})
+    added = []
+
+    stops = spec.setdefault("Stop", [])
+    if any("done-gate.py" in h.get("command", "") for h in stops if isinstance(h, dict)):
+        report["skipped"].append(".agents/hooks.json (Stop hook already wired)")
+    else:
+        stops.append({"type": "command", "command": AGY_HOOK_CMD})
+        added.append("Stop")
+
+    if guard:
+        pre = spec.setdefault("PreToolUse", [])
+        if any("done-gate.py" in h.get("command", "")
+               for e in pre if isinstance(e, dict)
+               for h in e.get("hooks", []) if isinstance(h, dict)):
+            report["skipped"].append(".agents/hooks.json (PreToolUse hook already wired)")
+        else:
+            pre.append({"matcher": "*", "hooks": [{"type": "command", "command": AGY_HOOK_CMD}]})
+            added.append("PreToolUse")
+
+    if not added:
+        return
+    if not dry_run:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump(cfg, f, indent=2)
+            f.write("\n")
+    report["created"].append(f".agents/hooks.json ({' + '.join(added)} hook wired)")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--plan", required=True, help="path to the plan JSON")
@@ -147,6 +217,10 @@ def main():
     if not os.path.isdir(target):
         raise SystemExit(f"error: target not found: {target}")
 
+    harnesses = plan.get("harnesses") or DEFAULT_HARNESSES
+    if not isinstance(harnesses, list) or not set(harnesses) <= VALID_HARNESSES:
+        raise SystemExit(f"error: invalid harnesses {harnesses!r}; expected subset of {sorted(VALID_HARNESSES)}")
+
     report = {"created": [], "skipped": [], "warnings": []}
     commit = source_commit(source)
     if commit is None:
@@ -157,7 +231,7 @@ def main():
     manifest_path = os.path.join(target, ".claude", "goodbehavior", "manifest.json")
     manifest = {"source": source, "sourceCommit": commit,
                 "installedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "updatedAt": None, "files": {}}
+                "updatedAt": None, "harnesses": list(dict.fromkeys(harnesses)), "files": {}}
     if os.path.isfile(manifest_path):
         try:
             with open(manifest_path) as f:
@@ -165,6 +239,8 @@ def main():
             manifest["files"] = existing.get("files", {})
             manifest["installedAt"] = existing.get("installedAt", manifest["installedAt"])
             manifest["updatedAt"] = existing.get("updatedAt")
+            prev_harnesses = existing.get("harnesses") or []
+            manifest["harnesses"] = list(dict.fromkeys([*prev_harnesses, *harnesses]))
         except Exception:
             report["warnings"].append("existing manifest was unreadable — rebuilding it")
 
@@ -181,8 +257,14 @@ def main():
             manifest["files"][tgt_rel] = {"from": src_rel.replace(os.sep, "/"), "sha256": sha256(dst)}
         report["created"].append(tgt_rel)
 
-    if plan.get("hook"):
-        wire_settings(target, args.dry_run, report, guard=needs_guard(plan))
+    guard = needs_guard(plan)
+    if "claude" in harnesses and plan.get("hook"):
+        wire_settings(target, args.dry_run, report, guard=guard)
+    if "antigravity" in harnesses:
+        if plan.get("skills") or os.path.isdir(os.path.join(target, ".claude", "skills")):
+            wire_antigravity_skills(target, args.dry_run, report)
+        if plan.get("hook"):
+            wire_antigravity_hooks(target, args.dry_run, report, guard=guard)
 
     if not args.dry_run:
         os.makedirs(os.path.dirname(manifest_path), exist_ok=True)

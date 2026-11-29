@@ -4,9 +4,10 @@ description: The intelligent installer & entry point — adopt the GoodBehavior 
 ---
 
 Bring the disciplined method into a destination project by **adapting to it, not overwriting it**. adopt is the
-*intelligent installer*: run it from the GoodBehavior source session and point it at **another project by path**, or run
-it inside a project that already has the skills to adopt the current one. Five phases: resolve → **understand intent &
-resolve profile** → analyze → propose (ask) → execute. **Change nothing in the target until the user confirms the plan.**
+*intelligent installer*: run it from a Claude Code or Antigravity session in the GoodBehavior source repo and point it at
+**another project by path**, or run it inside a project that already has the skills to adopt the current one. Five phases:
+resolve → **understand intent & resolve profile** → analyze → propose (ask) → execute. **Change nothing in the target
+until the user confirms the plan.**
 
 **This method is not dev-only.** It fits development, analysis, research, and creative work alike — the discipline is
 invariant; only *what "the real thing / verify / evidence" mean* changes, and that is captured by a **profile**
@@ -80,11 +81,14 @@ slot is in play**; for a non-dev profile, translate them to that profile's real-
 ## Phase 3 — Propose & ASK (still no execution)
 Present a concrete adoption plan grounded in Phases 1 + 2, then ask the user to choose. Use `AskUserQuestion` for the
 real decisions; recommend a default for each, and make clear nothing is written to the target until they confirm:
+- **Harness(es)** — `Claude Code + Antigravity` (default: single copy under `.claude/`, exposed to Antigravity via
+  `.agents/skills.json`, `.agents/hooks.json`, and an `AGENTS.md` bridge), `Antigravity only`, or `Claude Code only`.
 - **Profile & slots (confirm first).** Restate the resolved profile(s) and the per-slot sources from Phase 1 — *the-real-thing
   / verify / evidence* — and let the user correct any slot. This is what makes "done" concrete for their project; get it
   right before anything else.
-- **Principles home** — new `CLAUDE.md` · append to an existing CLAUDE.md · or link the principles from the existing
-  context doc (e.g. `HANDOFF.md`) so there's no competing source of truth.
+- **Principles home** — new `CLAUDE.md` (with `AGENTS.md` bridging to it via `templates/AGENTS.md` when Antigravity is
+  enabled), `AGENTS.md` directly (for Antigravity-only projects), append to an existing `CLAUDE.md`/`AGENTS.md`, or link
+  the principles from the existing context doc (e.g. `HANDOFF.md`) so there's no competing source of truth.
 - **Dev approach — only when a development slot is in play** (skip for pure analysis/research/creative profiles; confirm
   don't default — and don't conflate run-locally with verify-done). Confirm the three facets
   from Phase 2 *separately*: (a) the local dev/test commands, (b) the **deploy trigger** (push-to-branch auto-deploy —
@@ -92,8 +96,9 @@ real decisions; recommend a default for each, and make clear nothing is written 
   against** — the **deployed URL** or localhost. Show what you found per facet + a recommendation; let the user correct
   any of them. If deploy is push-triggered, flag that **pushing = deploying** (so it needs explicit go-ahead), and if the
   verify target is a deployed URL, capture that URL (ask if it isn't in the repo).
-- **Done-gate hook** — install it (project-local) vs off. (Skills and hook are **always project-local copies** — never a
-  symlink, never a global `~/.claude/` install — so this is a yes/no, not a scope choice.)
+- **Done-gate hook** — install it (project-local, wired into `.claude/settings.json` and/or `.agents/hooks.json` per the
+  chosen harnesses) vs off. (Skills and hook are **always project-local copies** — never a symlink, never a global
+  `~/.claude/` install — so this is a yes/no, not a scope choice.)
 - **Planning** — create `docs/plans/ROADMAP.md` + `PRODUCTION-BACKLOG.md`, or **map onto** an existing roadmap / handoff
   "next steps" / issue tracker.
 - **Memory** — project memory dir vs `docs/learnings/`; integrate an existing learnings/notes doc if present.
@@ -114,22 +119,26 @@ manifest); you do only the **judgment steps** the script can't.
    ```json
    {
      "source": "<abs source path>", "target": "<abs target path>",
+     "harnesses": ["claude", "antigravity"],
      "skills":   ["audit-goodbehavior", "roadmap-goodbehavior", "gate-build-goodbehavior",
                   "verify-goodbehavior", "uatplan-goodbehavior", "learn-goodbehavior", "update-goodbehavior"],
      "profiles": ["<only the matched profile(s) — never all five>", "<plus matched guides, e.g. devops/baseline>"],
      "hook": true,
-     "templates": { "docs/plans/ROADMAP.md": "templates/ROADMAP.md", "...": "per the confirmed planning/memory choices" }
+     "templates": { "AGENTS.md": "templates/AGENTS.md", "docs/plans/ROADMAP.md": "templates/ROADMAP.md", "...": "per the confirmed planning/memory choices" }
    }
    ```
    ```sh
    python3 <source>/scripts/install.py --plan <plan.json>     # add --dry-run first if unsure
    ```
-   Add `"plan-review-goodbehavior"` to `skills` only if the user opted into cross-model plan review in Phase 3.
-   The script guarantees: never clobbers (existing files skipped + reported), settings.json merged never overwritten,
-   hook made executable, manifest written at `<target>/.claude/goodbehavior/manifest.json` with sourceCommit + a sha256
-   per file as installed (warns if the source has no commits — update can't 3-way-merge until it does). Re-runs are
-   no-ops. **Note `adopt-goodbehavior` itself is NOT shipped** — it's a run-once installer; post-install the target only
-   needs the working skills plus `/update-goodbehavior`. Relay the script's created/skipped/warnings report.
+   Include `"AGENTS.md": "templates/AGENTS.md"` in `templates` when Antigravity is enabled and principles live in
+   `CLAUDE.md` (if the target already has `AGENTS.md` or `GEMINI.md`, omit it from `templates` and link `CLAUDE.md`
+   manually in step 2). Add `"plan-review-goodbehavior"` to `skills` only if the user opted into cross-model plan review
+   in Phase 3. The script guarantees: never clobbers (existing files skipped + reported), `.claude/settings.json` and
+   `.agents/*.json` merged never overwritten, hook made executable, manifest written at
+   `<target>/.claude/goodbehavior/manifest.json` with `sourceCommit`, `harnesses`, and a sha256 per file as installed
+   (warns if the source has no commits — update can't 3-way-merge until it does). Re-runs are no-ops. **Note
+   `adopt-goodbehavior` itself is NOT shipped** — it's a run-once installer; post-install the target only needs the
+   working skills plus `/update-goodbehavior`. Relay the script's created/skipped/warnings report.
 2. **Principles** (judgment): merge into the chosen home in the target (the core rule, the loop, no-sidetrack,
    confirm-the-approach, honesty) — don't duplicate guardrails the project already states; cross-link the existing
    context doc instead of forking it.
@@ -150,12 +159,13 @@ manifest); you do only the **judgment steps** the script can't.
    `reporting-honesty` + the `project-profile` from step 3; start an empty `build-deploy-gotchas`.
 
 ## Report
-List exactly what was created / amended / skipped **in the target**, and where principles, skills, hook, plans, memory,
-and the manifest now live. Note that the other commands (`/audit-goodbehavior`, `/roadmap-goodbehavior`,
-`/gate-build-goodbehavior`, `/verify-goodbehavior`, `/learn-goodbehavior`, `/update-goodbehavior`) now run from a session
-opened **in the target project** — its `.claude/skills/` holds the copies. Do NOT claim the method "works" — the
-scaffolding is in place; it proves itself on the first real task via `/audit-goodbehavior` → `/roadmap-goodbehavior` →
-`/gate-build-goodbehavior`.
+List exactly what was created / amended / skipped **in the target**, and where principles (`CLAUDE.md`/`AGENTS.md`),
+skills, hook (`.claude/settings.json` / `.agents/hooks.json`), `.agents/skills.json`, plans, memory, and the manifest
+now live. Note that the other commands (`/audit-goodbehavior`, `/roadmap-goodbehavior`, `/gate-build-goodbehavior`,
+`/verify-goodbehavior`, `/learn-goodbehavior`, `/update-goodbehavior`) now run from a Claude Code or Antigravity session
+opened **in the target project** — `.claude/skills/` holds the copies and `.agents/skills.json` exposes them to
+Antigravity. Do NOT claim the method "works" — the scaffolding is in place; it proves itself on the first real task via
+`/audit-goodbehavior` → `/roadmap-goodbehavior` → `/gate-build-goodbehavior`.
 
 > Source files (skills, hook, `templates/`, `scripts/`) ship with this bundle in its git repo. Resolve them from the
 > **source** path recorded in (or about to be written to) the manifest. Prefer `scripts/install.py` for the mechanics;

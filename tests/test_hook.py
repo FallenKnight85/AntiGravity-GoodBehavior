@@ -212,6 +212,51 @@ def run_tool(tool, tool_input, project_dir, cwd, mode="default"):
     return out.get("hookSpecificOutput", {}).get("permissionDecision", "pass")
 
 
+def run_agy_stop(entries, project_dir="", continuation_active=False, termination_reason="NO_TOOL_CALL"):
+    with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
+        for e in entries:
+            f.write(json.dumps(e) + "\n")
+        path = f.name
+    try:
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+        payload = {
+            "hookEventName": "Stop",
+            "transcriptPath": path,
+            "workspacePaths": [project_dir] if project_dir else [],
+            "continuationActive": continuation_active,
+            "terminationReason": termination_reason,
+        }
+        r = subprocess.run([sys.executable, HOOK], env=env, input=json.dumps(payload), capture_output=True, text=True)
+        out = json.loads(r.stdout) if r.stdout.strip() else {}
+        return r.returncode, out
+    finally:
+        os.unlink(path)
+
+
+def run_agy_pretool(name, args, project_dir, cwd):
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+    payload = {
+        "hookEventName": "PreToolUse",
+        "workspacePaths": [project_dir] if project_dir else [],
+        "cwd": cwd,
+        "toolCall": {"id": "tc_1", "name": name, "args": args},
+    }
+    r = subprocess.run([sys.executable, HOOK], env=env, input=json.dumps(payload), capture_output=True, text=True)
+    out = json.loads(r.stdout) if r.stdout.strip() else {}
+    return r.returncode, out.get("decision"), out.get("reason", "")
+
+
+def agy_human(text):
+    return {"type": "USER_INPUT", "content": text}
+
+
+def agy_planner(content="", tool_calls=None):
+    e = {"type": "PLANNER_RESPONSE", "content": content}
+    if tool_calls is not None:
+        e["tool_calls"] = [{"name": n, "args": {k: json.dumps(v) for k, v in a.items()}} for n, a in tool_calls]
+    return e
+
+
 def main():
     failures = 0
     profile_dir = tempfile.mkdtemp()
@@ -282,6 +327,77 @@ def main():
         print(f"        {b}")
     failures += bool(bad)
     cases += [None]
+
+    # Antigravity Stop + PreToolUse cases
+    agy_stop_cases = [
+        ("agy Stop: discussion turn -> allow",
+         [agy_human("explain this"), agy_planner("Done. The feature is complete.")],
+         False, "NO_TOOL_CALL", None),
+        ("agy Stop: edited file, bare 'Done.' -> continue",
+         [agy_human("fix it"), agy_planner(tool_calls=[("edit_file", {"Path": "src/app.py"})]),
+          agy_planner("Done. The feature is complete.")],
+         False, "NO_TOOL_CALL", "continue"),
+        ("agy Stop: edited file, 'verified' with nothing run -> continue (hollow proof)",
+         [agy_human("fix it"), agy_planner(tool_calls=[("edit_file", {"Path": "src/app.py"})]),
+          agy_planner("Done — I verified it works.")],
+         False, "NO_TOOL_CALL", "continue"),
+        ("agy Stop: edit then run_command, 'verified' -> allow",
+         [agy_human("fix it"),
+          agy_planner(tool_calls=[("edit_file", {"Path": "src/app.py"}), ("run_command", {"CommandLine": "pytest -q"})]),
+          agy_planner("Done — I ran the tests and they pass.")],
+         False, "NO_TOOL_CALL", None),
+        ("agy Stop: continuationActive=True -> allow (no loop)",
+         [agy_human("fix it"), agy_planner(tool_calls=[("edit_file", {"Path": "src/app.py"})]),
+          agy_planner("Done. The feature is complete.")],
+         True, "NO_TOOL_CALL", None),
+        ("agy Stop: terminationReason=ERROR -> allow",
+         [agy_human("fix it"), agy_planner(tool_calls=[("edit_file", {"Path": "src/app.py"})]),
+          agy_planner("Done. The feature is complete.")],
+         False, "ERROR", None),
+    ]
+    for label, entries, cont, term, want_dec in agy_stop_cases:
+        code, out = run_agy_stop(entries, project_dir="", continuation_active=cont, termination_reason=term)
+        ok = code == 0 and out.get("decision") == want_dec
+        print(f"  {'PASS' if ok else 'FAIL'}  {label}")
+        if not ok:
+            failures += 1
+            print(f"        expected exit=0 decision={want_dec!r}; got exit={code} out={out!r}")
+        cases += [None]
+
+    agy_pretool_bad = []
+    # Fallback guard (devops.md in profile_dir)
+    for name, tool_args, want in [
+        ("run_command", {"CommandLine": "terraform apply tfplan"}, "ask"),
+        ("run_command", {"CommandLine": "cat .env"}, "deny"),
+        ("run_command", {"CommandLine": "ls -la"}, "allow"),
+        ("read_file", {"Path": os.path.join(project, ".env")}, "deny"),
+        ("edit_file", {"Path": os.path.join(project, ".agents/hooks.json")}, "ask"),
+    ]:
+        code, dec, _ = run_agy_pretool(name, tool_args, profile_dir, project)
+        if code != 0 or dec != want:
+            agy_pretool_bad.append(f"fallback {name} {tool_args}: want {want}, got {dec} (exit {code})")
+
+    # Delegated guard (guard.py)
+    ag_dir = tempfile.mkdtemp()
+    os.makedirs(os.path.join(ag_dir, ".claude", "goodbehavior", "profiles", "devops"))
+    shutil.copy(guard_src, os.path.join(ag_dir, ".claude", "goodbehavior", "profiles", "devops", "guard.py"))
+    for name, tool_args, want in [
+        ("run_command", {"CommandLine": "terraform apply"}, "ask"),
+        ("run_command", {"CommandLine": "cat .env"}, "deny"),
+        ("run_command", {"CommandLine": "ls"}, "allow"),
+        ("read_file", {"Path": os.path.join(ag_dir, ".env")}, "deny"),
+        ("edit_file", {"Path": os.path.join(ag_dir, ".agents/hooks.json")}, "ask"),
+    ]:
+        code, dec, _ = run_agy_pretool(name, tool_args, ag_dir, ag_dir)
+        if code != 0 or dec != want:
+            agy_pretool_bad.append(f"guard.py {name} {tool_args}: want {want}, got {dec} (exit {code})")
+    shutil.rmtree(ag_dir, ignore_errors=True)
+    print(f"  {'PASS' if not agy_pretool_bad else 'FAIL'}  agy PreToolUse: fallback + guard.py decisions")
+    for b in agy_pretool_bad:
+        print(f"        {b}")
+    failures += bool(agy_pretool_bad)
+    cases += [None]
+
     shutil.rmtree(project, ignore_errors=True)
     shutil.rmtree(profile_dir, ignore_errors=True)
     shutil.rmtree(empty_dir, ignore_errors=True)

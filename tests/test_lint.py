@@ -118,7 +118,7 @@ def main():
                 check(f"skill {d}/{fn}: bash -n parses", r.returncode == 0, r.stderr.strip())
 
     # JSON artifacts parse
-    for rel in (".claude/settings.json", "templates/manifest.json",
+    for rel in (".claude/settings.json", ".agents/skills.json", ".agents/hooks.json", "templates/manifest.json",
                 ".claude/skills/plan-review-goodbehavior/review-schema.json"):
         try:
             json.loads(re.sub(r"^\s*//.*$", "", read(rel), flags=re.M))

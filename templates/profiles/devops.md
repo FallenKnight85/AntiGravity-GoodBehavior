@@ -389,7 +389,7 @@ match: \b(terraform|tofu)\s+((output|show)\s+[^|]*-json(?![^|]*\|)|output\s+[^|]
 match: (^|[;&|]\s*)(printenv|env|set|export\s+-p|declare\s+-x)\s*($|[;&|])
 
 ### gate: protect
-files: (^|/)\.claude/settings(\.local)?\.json$|(^|/)\.claude/hooks/|(^|/)\.claude/goodbehavior/profiles/
+files: (^|/)\.claude/settings(\.local)?\.json$|(^|/)\.claude/hooks/|(^|/)\.claude/goodbehavior/profiles/|(^|/)\.agents/(hooks|skills)\.json$
 
 ### gate: investigation
 claims: root cause|the cause (is|was)|caused by|the (issue|problem) (is|was)|it'?s because|that'?s why|explains (it|the)
