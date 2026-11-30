@@ -3,6 +3,17 @@
 Every entry here is a unit a downstream project will 3-way-merge via `/update-goodbehavior` — write entries so an
 adopter skimming before an update knows what's coming and why.
 
+## 2026-11-30 — plan review: a `solid` verdict covers only the plan the reviewer read
+
+- `review-plan.sh` records the sha256 of the `plan.md` each round reviewed (`plan_sha256` in `review-N.json`) and adds
+  `--check <plan-dir>`. It exits 0 (`current: review-N solid`) only when the newest review is solid and `plan.md` is
+  unchanged since; otherwise it prints `stale`, `not solid` or `unknown` and exits 1.
+- `/plan-review-goodbehavior` now says any edit after a `solid` verdict (accepted suggestions, developer-added scope)
+  needs another round before reporting or committing plan docs, with one exception: applying a final-round
+  suggestion word for word when it touches only wording or verification commands, disclosed to the developer.
+  Found in use: a phase added after `solid` was nearly committed unreviewed, and the extra round found a blocker.
+- Reviews written by the older script have no hash, so `--check` reports `unknown` until one more round runs.
+
 ## 2026-11-28 — optional cross-model plan review with Antigravity
 
 - New optional skill `/plan-review-goodbehavior`. Claude gathers requirements and writes

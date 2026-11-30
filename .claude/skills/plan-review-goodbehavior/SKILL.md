@@ -37,7 +37,7 @@ For round N = 1, 2, …:
 1. Run the reviewer — in the background or with a 10-minute timeout; a real review takes minutes. It writes
    `review-N.md` and `review-N.json` and prints the verdict (`solid` / `needs_changes`) as its last line. A non-zero
    exit means no valid review was produced: report the error output, don't invent a verdict.
-2. Verdict `solid` → go to step 4.
+2. Verdict `solid` and `plan.md` unchanged since that review → go to step 4.
 3. Otherwise read `review-N.md` and decide **every blocking finding and each worthwhile suggestion on its merits** —
    the reviewer's findings are claims to verify (⚠), not facts. Check each against the code or rules before acting.
    - **Accept** → change `plan.md`.
@@ -45,6 +45,17 @@ For round N = 1, 2, …:
    Write `response-N.md` listing each finding id with Accepted/Rejected and the reason, add the decisions to the
    Decision log, then run round N+1. The reviewer reads earlier reviews and responses, so it stops reopening settled
    points.
+
+### A `solid` verdict covers only the plan.md the reviewer read
+Each review records the sha256 of the `plan.md` it read. If `plan.md` changes afterwards (accepted suggestions,
+scope the developer adds, status or evidence edits that change scope), the verdict no longer applies. Write
+`response-N.md` listing the changes, including developer-settled scope (so the reviewer reviews the content without
+reopening the scope), and run round N+1. This applies at any time, including after the developer approves the plan
+and before the plan docs are committed. Check with `bash .claude/skills/plan-review-goodbehavior/review-plan.sh --check docs/plans/<dir>`: exit 0
+(`current: review-N solid`) means the latest review is solid and still matches; `stale`, `not solid` or `unknown`
+means run another round.
+Only exception: applying a final-round suggestion word for word when it touches only wording or verification
+commands. Record it in the Decision log and tell the developer that it was edited after the verdict.
 
 ### Impasse → the developer decides
 Stop looping and ask the developer with `AskUserQuestion` when any of these holds:
@@ -57,6 +68,8 @@ Ask one question per disputed finding: one sentence of the reviewer's position, 
 developer, and say in `response-N.md` that the developer settled it. Then run one more round to confirm.
 
 ## 4. Report
+Before reporting, and again before any plan-docs commit, run the `--check` above; if it isn't `current`, run another
+round.
 Tell the developer: the final verdict and how many rounds it took, what changed in the plan, which points the
 developer decided, and the non-blocking suggestions left open. A `solid` verdict means the plan is reviewed — not that
 the work is done or that the plan is right; the build still runs under the gated loop. If the reviewer kept tripping
